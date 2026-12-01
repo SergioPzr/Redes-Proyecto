@@ -10,14 +10,19 @@ from core.config import EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL, GEMINI_API_KEY
 
 logger = logging.getLogger(__name__)
 
+_cached_client: genai.Client | None = None
+
 
 def get_gemini_client() -> genai.Client:
-    """Crea y devuelve un cliente de google-genai usando la API key configurada."""
-    if not GEMINI_API_KEY:
-        raise RuntimeError(
-            "GEMINI_API_KEY no está configurada. Agrégala en el archivo .env."
-        )
-    return genai.Client(api_key=GEMINI_API_KEY)
+    """Crea o reutiliza el cliente de google-genai usando la API key configurada."""
+    global _cached_client
+    if _cached_client is None:
+        if not GEMINI_API_KEY:
+            raise RuntimeError(
+                "GEMINI_API_KEY no está configurada. Agrégala en el archivo .env."
+            )
+        _cached_client = genai.Client(api_key=GEMINI_API_KEY)
+    return _cached_client
 
 
 def _is_retryable_error(exc: Exception) -> bool:

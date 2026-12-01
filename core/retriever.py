@@ -5,14 +5,25 @@ import chromadb
 from core.config import COLLECTION, INDEX_PATH, TOP_K
 from core.embeddings import embed_query
 
+_chroma_client: chromadb.PersistentClient | None = None
+_collection = None
+
+
+def _get_collection():
+    """Obtiene o reutiliza la conexión a la colección persistente en ChromaDB."""
+    global _chroma_client, _collection
+    if _collection is None:
+        _chroma_client = chromadb.PersistentClient(path=INDEX_PATH)
+        _collection = _chroma_client.get_collection(name=COLLECTION)
+    return _collection
+
 
 def buscar(query: str, k: int = TOP_K) -> list[dict]:
     """Busca los k chunks más cercanos en ChromaDB ordenados por distancia ascendente."""
     if not query or not query.strip() or k <= 0:
         return []
 
-    chroma_client = chromadb.PersistentClient(path=INDEX_PATH)
-    collection = chroma_client.get_collection(name=COLLECTION)
+    collection = _get_collection()
 
     total_docs = collection.count()
     if total_docs == 0:

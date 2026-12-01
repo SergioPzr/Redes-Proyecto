@@ -107,6 +107,19 @@ async def cmd_reiniciar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
+async def _keep_typing(bot, chat_id: int, stop_event: asyncio.Event) -> None:
+    """Mantiene el estado 'escribiendo...' activo en Telegram mientras se procesa la respuesta."""
+    while not stop_event.is_set():
+        try:
+            await bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=4.0)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Procesa mensajes de texto enviando la consulta al núcleo RAG."""
     if not update.message or not update.effective_chat:
@@ -127,8 +140,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     _ultimo_mensaje_ts[chat_id] = now
 
+    stop_typing = asyncio.Event()
+    typing_task = asyncio.create_task(_keep_typing(context.bot, chat_id, stop_typing))
+
     try:
-        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
         historial = list(_historiales.get(chat_id, []))
         respuesta = await asyncio.to_thread(responder, texto, historial)
 
@@ -145,6 +160,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             update,
             "Ocurrió un error inesperado al atender tu consulta. Por favor intenta de nuevo.",
         )
+    finally:
+        stop_typing.set()
+        await typing_task
 
 
 async def handle_non_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
