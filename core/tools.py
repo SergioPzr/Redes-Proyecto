@@ -6,9 +6,25 @@ import logging
 import smtplib
 
 from core.config import SMTP_HOST, SMTP_PASSWORD, SMTP_PORT, SMTP_USER
-from core.database import buscar_por_placa, insertar_mantenimiento
+from core.database import (
+    actualizar_mantenimiento,
+    buscar_por_placa,
+    insertar_mantenimiento,
+    listar_todos,
+    obtener_por_id,
+)
 
 logger = logging.getLogger(__name__)
+
+ESTADOS_VALIDOS = ("Agendado", "En proceso", "Inspección final", "Completado", "Cancelado")
+_ESTADOS_MAP = {
+    "agendado": "Agendado",
+    "en proceso": "En proceso",
+    "inspeccion final": "Inspección final",
+    "inspección final": "Inspección final",
+    "completado": "Completado",
+    "cancelado": "Cancelado",
+}
 
 _PRECIOS_COMBUSTIBLE_LIMA = [
     {
@@ -124,14 +140,27 @@ def enviar_correo_confirmacion(destinatario: str, asunto: str, detalle: str) -> 
 
 def consultar_mantenimiento(placa: str) -> str:
     """
-    Consulta el historial de mantenimientos y citas próximas de un vehículo en SQLite por su placa.
+    Consulta el historial de mantenimientos, estado actual y citas próximas de cualquier vehículo
+    registrado en SQLite por su placa (o lista todos si placa='todos').
 
     Args:
-        placa: Número de placa del vehículo (por ejemplo, 'ABC-123' o 'B7X-914').
+        placa: Número de placa del vehículo (por ejemplo, 'ABC-123' o 'B7X-914'), o 'todos' para listar los registros recientes.
     """
     placa_norm = (placa or "").strip().upper()
     if not placa_norm:
         return "Por favor proporciona una placa válida para consultar (ej. ABC-123)."
+
+    if placa_norm in {"TODOS", "TODAS", "ALL", "*"}:
+        registros = listar_todos(limite=20)
+        if not registros:
+            return "No hay vehículos registrados actualmente en la base de datos del taller."
+        lineas = ["Vehículos registrados en el taller:"]
+        for reg in registros:
+            lineas.append(
+                f"- Placa {reg['placa']} ({reg['vehiculo']}) | Servicio: {reg['servicio']} | "
+                f"Km: {reg['kilometraje']} | Fecha cita: {reg['fecha_cita']} | Estado: {reg['estado']}"
+            )
+        return "\n".join(lineas)
 
     registros = buscar_por_placa(placa_norm)
     if not registros:
@@ -140,12 +169,12 @@ def consultar_mantenimiento(placa: str) -> str:
             "en la base de datos del taller."
         )
 
-    lineas = [f"Historial encontrado para la placa {placa_norm}:"]
+    lineas = [f"Historial encontrado para la placa {registros[0]['placa']}:"]
     for reg in registros:
         lineas.append(
-            f"- ID #{reg['id']} | Vehículo: {reg['vehiculo']} | Servicio: {reg['servicio']} | "
-            f"Km: {reg['kilometraje']} | Fecha cita: {reg['fecha_cita']} | "
-            f"Estado: {reg['estado']} | Cliente: {reg['cliente']}"
+            f"- ID #{reg['id']} | Placa: {reg['placa']} | Vehículo: {reg['vehiculo']} | "
+            f"Servicio: {reg['servicio']} | Km: {reg['kilometraje']} | "
+            f"Fecha cita: {reg['fecha_cita']} | Estado: {reg['estado']} | Cliente: {reg['cliente']}"
         )
         if reg["observaciones"]:
             lineas.append(f"  Observaciones: {reg['observaciones']}")
@@ -158,7 +187,7 @@ def registrar_mantenimiento(
     email: str,
     servicio: str,
     fecha_cita: str,
-    kilometraje: int = 0,
+    kilometraje: int = -1,
     vehiculo: str = "No especificado",
 ) -> str:
     """
@@ -171,7 +200,7 @@ def registrar_mantenimiento(
         email: Correo electrónico del cliente para enviar la confirmación. Obligatorio.
         servicio: Descripción del servicio solicitado (ej. 'Cambio de aceite'). Obligatorio.
         fecha_cita: Fecha y hora deseada para la cita (ej. '2026-12-05 10:00'). Obligatorio.
-        kilometraje: Kilometraje actual aproximado del vehículo (opcional, por defecto 0).
+        kilometraje: Kilometraje actual del vehículo indicado por el cliente (entero >= 0). Obligatorio: no inventar ni usar 0 si el cliente no lo dijo.
         vehiculo: Marca y modelo del vehículo (opcional, por defecto 'No especificado').
     """
     faltantes = []
@@ -185,6 +214,12 @@ def registrar_mantenimiento(
         faltantes.append("servicio requerido")
     if not (fecha_cita or "").strip():
         faltantes.append("fecha de la cita")
+    try:
+        km_num = int(kilometraje) if kilometraje is not None else -1
+    except (TypeError, ValueError):
+        km_num = -1
+    if km_num < 0:
+        faltantes.append("kilometraje actual del vehículo")
 
     if faltantes:
         return (
@@ -199,7 +234,7 @@ def registrar_mantenimiento(
         email=email,
         servicio=servicio,
         fecha_cita=fecha_cita,
-        kilometraje=kilometraje,
+        kilometraje=km_num,
         vehiculo=vehiculo,
         estado="Agendado",
     )
@@ -226,6 +261,115 @@ def registrar_mantenimiento(
     return (
         f"Cita #{reg['id']} agendada correctamente para la placa {reg['placa']} "
         f"({reg['servicio']}) el {reg['fecha_cita']}. {estado_correo}"
+    )
+
+
+def reprogramar_o_actualizar_mantenimiento(
+    placa: str,
+    nueva_fecha: str = "",
+    nuevo_estado: str = "",
+    observaciones: str = "",
+    registro_id: int = 0,
+) -> str:
+    """
+    Reprograma la fecha de una cita ya registrada o actualiza su estado (por ejemplo, de 'Agendado'
+    a 'Cancelado', 'En proceso', 'Inspección final' o 'Completado') en SQLite y envía
+    automáticamente un correo electrónico notificando el cambio al cliente.
+
+    Args:
+        placa: Placa del vehículo cuya cita se va a reprogramar o actualizar (ej. 'ABC-123'). Obligatorio.
+        nueva_fecha: Nueva fecha y hora para la cita (ej. '2026-12-08 15:00'). Opcional si solo cambia el estado.
+        nuevo_estado: Nuevo estado ('Agendado', 'En proceso', 'Inspección final', 'Completado' o 'Cancelado'). Opcional si solo se reprograma la fecha.
+        observaciones: Motivo de la reprogramación o notas adicionales (opcional).
+        registro_id: ID de cita específico si el vehículo tiene varias citas (opcional; 0 toma la cita pendiente más reciente).
+    """
+    placa_norm = (placa or "").strip().upper()
+    if not placa_norm and not registro_id:
+        return "Por favor indica la placa del vehículo cuya cita deseas reprogramar o actualizar."
+
+    target: dict | None = None
+    if registro_id and int(registro_id) > 0:
+        candidate = obtener_por_id(int(registro_id))
+        if candidate and (
+            not placa_norm
+            or candidate["placa"].replace("-", "").upper() == placa_norm.replace("-", "").upper()
+        ):
+            target = candidate
+    else:
+        registros = buscar_por_placa(placa_norm)
+        if registros:
+            pendientes = [
+                r for r in registros if r["estado"] not in ("Completado", "Cancelado")
+            ]
+            target = pendientes[0] if pendientes else registros[0]
+
+    if not target:
+        return (
+            f"No se encontró ninguna cita o mantenimiento registrado para la placa {placa_norm}."
+        )
+
+    fecha_clean = (nueva_fecha or "").strip()
+    estado_raw = (nuevo_estado or "").strip()
+    obs_clean = (observaciones or "").strip()
+
+    if not fecha_clean and not estado_raw and not obs_clean:
+        return (
+            f"Indica la nueva fecha/hora o el nuevo estado deseado para la cita #{target['id']} "
+            f"de la placa {target['placa']} (estado actual: {target['estado']}, fecha actual: {target['fecha_cita']})."
+        )
+
+    estado_final: str | None = None
+    if estado_raw:
+        estado_final = _ESTADOS_MAP.get(estado_raw.lower())
+        if not estado_final:
+            return (
+                f"Estado '{estado_raw}' no válido. Los estados permitidos son: "
+                + ", ".join(ESTADOS_VALIDOS)
+                + "."
+            )
+    elif fecha_clean and target["estado"] == "Cancelado":
+        estado_final = "Agendado"
+
+    updated = actualizar_mantenimiento(
+        registro_id=target["id"],
+        nueva_fecha=fecha_clean or None,
+        nuevo_estado=estado_final,
+        observaciones=obs_clean or None,
+    )
+    if not updated:
+        return f"No se pudo actualizar el registro #{target['id']}."
+
+    cambios: list[str] = []
+    if fecha_clean and fecha_clean != target["fecha_cita"]:
+        cambios.append(f"Fecha reprogramada: {target['fecha_cita']} -> {updated['fecha_cita']}")
+    if estado_final and estado_final != target["estado"]:
+        cambios.append(f"Estado actualizado: {target['estado']} -> {updated['estado']}")
+    if obs_clean:
+        cambios.append(f"Observaciones: {updated['observaciones']}")
+    resumen_cambios = "\n".join(f"- {c}" for c in cambios) if cambios else "- Registro actualizado"
+
+    detalle_correo = (
+        f"Hola {updated['cliente']},\n\n"
+        f"Te confirmamos una actualización en tu mantenimiento/cita en Andes Motor:\n"
+        f"- Código de registro: #{updated['id']}\n"
+        f"- Placa: {updated['placa']}\n"
+        f"- Vehículo: {updated['vehiculo']}\n"
+        f"- Servicio: {updated['servicio']}\n"
+        f"- Fecha de cita vigente: {updated['fecha_cita']}\n"
+        f"- Estado actual: {updated['estado']}\n\n"
+        f"Detalle del cambio:\n{resumen_cambios}\n\n"
+        "Dirección: Av. Industrial 1450, Ate, Lima.\n"
+        "Gracias por confiar en Andes Motor."
+    )
+    estado_correo = enviar_correo_confirmacion(
+        destinatario=updated["email"],
+        asunto=f"Actualización de cita #{updated['id']} - Andes Motor ({updated['placa']})",
+        detalle=detalle_correo,
+    )
+
+    return (
+        f"Cita #{updated['id']} ({updated['placa']}) actualizada correctamente: "
+        f"fecha={updated['fecha_cita']}, estado={updated['estado']}. {estado_correo}"
     )
 
 
@@ -267,6 +411,7 @@ def consultar_precios_combustible(tipo_combustible: str = "todos") -> str:
 AGENT_TOOLS = [
     consultar_mantenimiento,
     registrar_mantenimiento,
+    reprogramar_o_actualizar_mantenimiento,
     consultar_precios_combustible,
     enviar_correo_confirmacion,
 ]

@@ -15,8 +15,12 @@ from pydantic import BaseModel, Field
 
 from core.chatbot import responder
 from core.config import BASE_DIR, HISTORY_TURNS
-from core.database import buscar_por_placa, init_db, listar_todos
-from core.tools import obtener_precios_combustible_data, registrar_mantenimiento
+from core.database import buscar_por_placa, eliminar_mantenimiento, init_db, listar_todos, obtener_por_id
+from core.tools import (
+    obtener_precios_combustible_data,
+    registrar_mantenimiento,
+    reprogramar_o_actualizar_mantenimiento,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +50,12 @@ class CitaRequest(BaseModel):
     fecha_cita: str = Field(..., min_length=4, max_length=60)
     kilometraje: int = Field(default=0, ge=0)
     vehiculo: str = Field(default="No especificado", max_length=120)
+
+
+class ActualizarCitaRequest(BaseModel):
+    nueva_fecha: str | None = Field(default="", max_length=60)
+    nuevo_estado: str | None = Field(default="", max_length=40)
+    observaciones: str | None = Field(default="", max_length=300)
 
 
 def _check_rate_limit(client_ip: str) -> None:
@@ -157,6 +167,35 @@ async def crear_cita(payload: CitaRequest) -> dict:
     )
     items = await run_in_threadpool(listar_todos, 50)
     return {"status": "ok", "message": mensaje, "items": items}
+
+
+@app.patch("/api/mantenimientos/{registro_id}")
+async def actualizar_cita(registro_id: int, payload: ActualizarCitaRequest) -> dict:
+    """Reprograma o cambia el estado de un mantenimiento y envía correo automático."""
+    existente = await run_in_threadpool(obtener_por_id, registro_id)
+    if not existente:
+        raise HTTPException(status_code=404, detail="Registro de mantenimiento no encontrado.")
+
+    mensaje = await run_in_threadpool(
+        reprogramar_o_actualizar_mantenimiento,
+        existente["placa"],
+        payload.nueva_fecha or "",
+        payload.nuevo_estado or "",
+        payload.observaciones or "",
+        registro_id,
+    )
+    items = await run_in_threadpool(listar_todos, 50)
+    return {"status": "ok", "message": mensaje, "items": items}
+
+
+@app.delete("/api/mantenimientos/{registro_id}")
+async def borrar_cita(registro_id: int) -> dict:
+    """Elimina un registro de mantenimiento por ID."""
+    deleted = await run_in_threadpool(eliminar_mantenimiento, registro_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Registro de mantenimiento no encontrado.")
+    items = await run_in_threadpool(listar_todos, 50)
+    return {"status": "ok", "items": items}
 
 
 @app.get("/api/combustible")

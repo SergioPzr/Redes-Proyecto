@@ -4,6 +4,7 @@ import logging
 import random
 import time
 from google import genai
+from google.genai import types
 from google.genai.errors import APIError
 
 from core.config import EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL, GEMINI_API_KEY
@@ -21,7 +22,10 @@ def get_gemini_client() -> genai.Client:
             raise RuntimeError(
                 "GEMINI_API_KEY no está configurada. Agrégala en el archivo .env."
             )
-        _cached_client = genai.Client(api_key=GEMINI_API_KEY)
+        _cached_client = genai.Client(
+            api_key=GEMINI_API_KEY,
+            http_options=types.HttpOptions(timeout=25000),
+        )
     return _cached_client
 
 
@@ -80,6 +84,6 @@ def embed_texts(
 
 
 def embed_query(text: str, client: genai.Client | None = None) -> list[float]:
-    """Genera el embedding de una consulta individual."""
-    vectors = embed_texts([text], client=client, batch_size=1)
+    """Genera el embedding de una consulta individual sin esperas largas ante 429."""
+    vectors = embed_texts([text], client=client, batch_size=1, max_retries=1, base_delay=1.0)
     return vectors[0]

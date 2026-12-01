@@ -13,6 +13,16 @@ const SUGGESTION_CHIPS = [
   "Agendar cita",
 ];
 
+function AgentAvatar() {
+  return (
+    <div className="w-8 h-8 rounded-full bg-orange-50 border border-orange-200 text-[#EA580C] flex items-center justify-center flex-shrink-0 shadow-xs">
+      <span className="material-symbols-outlined text-[18px]">
+        support_agent
+      </span>
+    </div>
+  );
+}
+
 export default function AgentDrawer({
   isOpen,
   onToggle,
@@ -192,11 +202,7 @@ export default function AgentDrawer({
               <div key={msg.id} className="space-y-3">
                 {msg.role === "assistant" ? (
                   <div className="flex items-start gap-3">
-                    <div className="w-8 h-8 rounded-full bg-stone-900 text-white flex items-center justify-center flex-shrink-0">
-                      <span className="material-symbols-outlined text-[16px]">
-                        smart_toy
-                      </span>
-                    </div>
+                    <AgentAvatar />
                     <div className="bg-white border border-[#E7E5E4] rounded-2xl rounded-tl-sm p-3.5 text-sm text-stone-700 leading-relaxed shadow-xs whitespace-pre-wrap break-words">
                       {msg.content}
                     </div>
@@ -228,11 +234,7 @@ export default function AgentDrawer({
 
             {loading && (
               <div className="flex items-start gap-3">
-                <div className="w-8 h-8 rounded-full bg-stone-900 text-white flex items-center justify-center flex-shrink-0">
-                  <span className="material-symbols-outlined text-[16px]">
-                    smart_toy
-                  </span>
-                </div>
+                <AgentAvatar />
                 <div className="bg-white border border-[#E7E5E4] rounded-2xl rounded-tl-sm px-4 py-3 text-xs text-stone-500 italic">
                   escribiendo…
                 </div>
