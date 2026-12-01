@@ -1,4 +1,4 @@
-"""Configuración centralizada del módulo RAG."""
+"""Configuración centralizada del módulo RAG, base de datos SQLite y SMTP."""
 
 import os
 from pathlib import Path
@@ -7,10 +7,11 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-# Rutas y almacenamiento vectorial
+# Rutas y almacenamiento vectorial / relacional
 DOCS_DIR = BASE_DIR / "docs_fuente"
 INDEX_PATH = os.getenv("INDEX_PATH", str(BASE_DIR / "index" / "chroma_db"))
 COLLECTION = os.getenv("CHROMA_COLLECTION", "taller")
+DB_PATH = Path(os.getenv("DB_PATH", str(BASE_DIR / "data" / "taller.db")))
 
 # Parámetros de chunking (en caracteres)
 CHUNK_SIZE = 600
@@ -26,6 +27,14 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite"
 EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001").strip() or "gemini-embedding-001"
 EMBEDDING_BATCH_SIZE = 20
+
+# Configuración SMTP opcional para envío de correos de confirmación
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587").strip() or "587")
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").strip()
+if SMTP_HOST.lower() == "smtp.gmail.com":
+    SMTP_PASSWORD = SMTP_PASSWORD.replace(" ", "")
 
 # Datos del taller
 TALLER_CONTACTO = (

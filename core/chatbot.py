@@ -1,4 +1,4 @@
-"""Núcleo conversacional RAG del asistente del taller mecánico."""
+"""Núcleo conversacional RAG + Function Calling del asistente del taller mecánico."""
 
 import logging
 import re
@@ -15,6 +15,7 @@ from core.prompts import (
     THANKS_MESSAGE,
 )
 from core.retriever import buscar
+from core.tools import AGENT_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ def _build_contents(
 
 def responder(pregunta: str, historial: list[dict] | None = None) -> str:
     """
-    Responde a la pregunta del usuario usando exclusivamente el contexto recuperado.
+    Responde a la pregunta del usuario combinando RAG (ChromaDB) y Function Calling (SQLite/Tools).
 
     historial: lista de turnos previos, formato
                [{"role": "user" | "assistant", "content": "..."}]
@@ -92,26 +93,31 @@ def responder(pregunta: str, historial: list[dict] | None = None) -> str:
             logger.debug("Agradecimiento corto detectado para '%s'; sin RAG/LLM.", pregunta_limpia)
             return THANKS_MESSAGE
 
-        chunks = buscar(pregunta_limpia, k=TOP_K)
+        chunks: list[dict] = []
+        try:
+            chunks = buscar(pregunta_limpia, k=TOP_K)
+        except Exception as rag_exc:
+            logger.warning("No se pudo consultar ChromaDB: %s", rag_exc)
+
         distancias = [round(c["distance"], 4) for c in chunks]
         relevantes = [c for c in chunks if c["distance"] <= MAX_DIST]
 
-        if not relevantes:
-            logger.debug(
-                "Pregunta=%r | distancias_top_k=%s | fallback=True",
-                pregunta_limpia,
-                distancias,
-            )
-            return FALLBACK_MESSAGE
-
         logger.debug(
-            "Pregunta=%r | distancias_top_k=%s | relevantes=%d | fallback=False",
+            "Pregunta=%r | distancias_top_k=%s | relevantes=%d",
             pregunta_limpia,
             distancias,
             len(relevantes),
         )
 
-        contexto = _format_context(relevantes)
+        if relevantes:
+            contexto = _format_context(relevantes)
+        else:
+            contexto = (
+                "No se encontraron fragmentos relevantes en los manuales técnicos "
+                "para esta consulta. Si aplica una herramienta (placa, cita, combustible "
+                "o correo), ejecútala; si no, aplica las reglas de rechazo o fallback."
+            )
+
         prompt_turno = f"CONTEXTO:\n{contexto}\n\nPREGUNTA: {pregunta_limpia}"
 
         client = get_gemini_client()
@@ -122,6 +128,7 @@ def responder(pregunta: str, historial: list[dict] | None = None) -> str:
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
                 temperature=0.2,
+                tools=AGENT_TOOLS,
             ),
         )
 

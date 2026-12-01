@@ -3,3 +3,5 @@ chromadb
 pypdf
 python-dotenv
 python-telegram-bot>=20.0
+fastapi
+uvicorn

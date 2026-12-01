@@ -1,49 +1,59 @@
-# 00 · Orquestación: Chatbot de Taller Mecánico (RAG)
+# 00 · Orquestación: Agente de Mantenimiento Vehicular (RAG + SQLite + Tools)
 
 > **Este archivo se adjunta como contexto a TODOS los agentes.** Los demás briefs (01–06) son específicos de cada pieza.
 
 ## 1. Objetivo
-Chatbot para un taller mecánico que **solo responde con información de los manuales/guías** que le damos (RAG). Dos interfaces sobre el mismo "cerebro":
-1. Web simple (chat).
-2. Bot de Telegram.
+Agente virtual para **Andes Motor** que combina:
+1. **RAG sobre manuales técnicos** (`docs_fuente/` → ChromaDB): responde preguntas técnicas, precios referenciales, garantías y seguridad citando la guía fuente.
+2. **Function Calling (Tools)** con **SQLite** (`data/taller.db`): consulta historial por placa, agenda citas de mantenimiento con envío de confirmación por correo (`smtplib`), y consulta precios de combustible en Lima.
 
-Proyecto del curso de Redes Neuronales (URP). Base técnica: los notebooks de clase (`Agente_IA_2026.ipynb`, `RAG_silabus_min.ipynb`): Gemini + ChromaDB.
+Dos interfaces sobre el mismo "cerebro" (`core/`):
+1. **Aplicación Web Full-Stack:** Backend FastAPI (`web/app.py`) + Frontend React/Vite/Tailwind (`frontend/`).
+2. **Bot de Telegram:** (`bot_telegram/bot.py`).
+
+Proyecto del curso de Redes Neuronales (URP) — Tema B: Agente de mantenimiento vehicular.
 
 ## 2. Reglas de alcance
-- El bot **no inventa**: si la respuesta no está en las fuentes, dice que no la tiene y sugiere contactar al taller.
+- El bot **no inventa**: para dudas técnicas responde únicamente con el contexto recuperado de las guías; si no hay respuesta ni herramienta aplicable, sugiere contactar al taller.
 - El bot **rechaza** temas fuera del taller (política, deportes, tareas, etc.).
-- Interfaz **simple**: sin login, sin base de datos de usuarios, sin pagos.
+- Para agendar una cita (`registrar_mantenimiento`), solicita amablemente los datos obligatorios faltantes (placa, nombre, correo, servicio y fecha).
 
 ## 3. Arquitectura
 
-```
-proyecto/
-├── docs_fuente/          # manuales y guías (.md / .pdf)  ← lo llena el humano (brief 04)
-├── core/                 # EL CEREBRO (brief 01)
+```text
+Redes-Proyecto/
+├── docs_fuente/          # manuales y guías PDF/MD
+├── data/                 # base de datos SQLite (taller.db)
+├── core/                 # EL CEREBRO (RAG + SQLite + Tools)
 │   ├── config.py
+│   ├── database.py       # CRUD SQLite (tabla mantenimientos)
+│   ├── embeddings.py     # cliente google-genai + embeddings con backoff
+│   ├── tools.py          # 4 tools para Function Calling + SMTP
 │   ├── prompts.py
 │   ├── ingest.py         # docs_fuente → índice Chroma
 │   ├── retriever.py
-│   ├── chatbot.py        # responder()
+│   ├── chatbot.py        # responder() con RAG + Tools
 │   └── cli.py            # prueba por terminal
-├── index/chroma_db/      # índice persistido (se commitea)
-├── web/                  # brief 02
-│   ├── app.py
-│   └── static/index.html
-├── bot_telegram/         # brief 03  (¡NO llamar la carpeta "telegram"!, choca con la librería)
+├── index/chroma_db/      # índice vectorial persistido
+├── web/                  # Backend FastAPI
+│   ├── __init__.py
+│   └── app.py            # API REST + sirve frontend/dist/
+├── frontend/             # Frontend React + Vite + Tailwind CSS
+│   ├── index.html
+│   ├── package.json
+│   └── src/
+├── bot_telegram/         # Bot de Telegram (consume responder() sin cambios)
 │   └── bot.py
-├── eval/                 # brief 05
-│   ├── preguntas.csv
-│   └── run_eval.py
+├── eval/
 ├── .env.example
-├── .gitignore            # incluye .env
+├── .gitignore            # incluye .env y node_modules/
 ├── requirements.txt
 └── README.md
 ```
 
-**Regla de oro:** `web/` y `bot_telegram/` **no contienen lógica de IA**. Solo importan y llaman `responder()`.
+**Regla de oro:** `web/`, `frontend/` y `bot_telegram/` **no contienen lógica de IA**. Solo consumen `core.chatbot.responder()` (y los endpoints de `web/app.py` para SQLite/combustible).
 
-## 4. Contrato (no se cambia sin avisar al orquestador)
+## 4. Contrato (no se cambia)
 
 ```python
 # core/chatbot.py
@@ -57,58 +67,21 @@ def responder(pregunta: str, historial: list[dict] | None = None) -> str:
     """
 ```
 
-**STUB inicial** (se crea el día 1 para que web y Telegram avancen sin esperar al core):
-
-```python
-# core/chatbot.py  (STUB — el agente del core lo reemplaza)
-def responder(pregunta: str, historial: list[dict] | None = None) -> str:
-    return f"[STUB] Recibí: {pregunta}"
-```
-
-Quien llama (web/Telegram) es responsable de guardar y recortar el historial (últimos 4 turnos = 8 mensajes).
+Quien llama (`web/app.py` y `bot_telegram/bot.py`) es responsable de guardar y recortar el historial (últimos 4 turnos = 8 mensajes).
 
 ## 5. Variables de entorno (`.env`, nunca en el repo)
-```
+```env
 GEMINI_API_KEY=
-GEMINI_MODEL=gemini-3.1-flash-lite     # el que ya funcionó en clase
+GEMINI_MODEL=gemini-3.1-flash-lite
 TELEGRAM_BOT_TOKEN=
-TALLER_CONTACTO=Tel. 999 999 999 / WhatsApp 999 999 999   # ejemplo ficticio
+TALLER_CONTACTO=Tel. 999 999 999 / WhatsApp 999 999 999
+
+# Correo SMTP opcional para confirmación real de citas
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASSWORD=
 ```
-Colab: usar *Secrets*. Proyecto: `python-dotenv`.
 
 ## 6. Stack
-Python 3.11+, `google-genai` (**no** `google-generativeai`, está obsoleto), `chromadb`, `pypdf`, `python-dotenv`, `fastapi`, `uvicorn`, `python-telegram-bot` (v20+, async).
-
-## 7. Flujo de Git
-- `main`: solo código que funciona.
-- Una rama por agente: `feat/core`, `feat/web`, `feat/telegram`, `feat/eval`.
-- Cada agente **solo toca su carpeta** (ver "Archivos permitidos" en su brief). Los merges los hacen los humanos.
-- Commits pequeños con mensajes claros.
-
-## 8. Orden de ejecución
-1. **Día 1:** crear estructura de carpetas + stub + `.env.example` + `.gitignore` (humano/orquestador).
-2. **En paralelo:** guías (04) · core (01) · web (02) · Telegram (03).
-3. **Integrar:** reemplazar stub por el core real, reindexar con las guías finales.
-4. **Evaluar (05)** y calibrar umbral/prompt/chunks.
-5. **Opcional (06)** clasificador, solo si la rúbrica lo pide.
-6. **Informe + demo.**
-
-## 9. Definición de terminado
-- [ ] `python -m core.cli` responde bien a 5 preguntas de prueba.
-- [ ] Web funcionando local y (si se pide) desplegada.
-- [ ] Bot de Telegram responde por mensaje.
-- [ ] Evaluación corrida con tabla de resultados.
-- [ ] Ninguna clave en el repo.
-- [ ] README con instrucciones de ejecución.
-
-## 10. Checklist del informe/demo
-- Arquitectura (diagrama del flujo: pregunta → embedding → Chroma → contexto → Gemini → respuesta).
-- Fuentes usadas (reales vs generadas, con marca/año/URL).
-- Decisiones técnicas (chunking, embeddings, umbral).
-- Resultados de evaluación (tabla por categoría).
-- Limitaciones y trabajo futuro.
-- Capturas de web y Telegram.
-
-## 11. Seguridad
-- Si una API key o token se pegó alguna vez en un notebook o chat: **revocar y regenerar**.
-- `.env` en `.gitignore` desde el primer commit.
+Python 3.11+, `google-genai` (**no** `google-generativeai`), `chromadb`, `pypdf`, `python-dotenv`, `sqlite3`, `fastapi`, `uvicorn`, `python-telegram-bot` (v20+, async), React + Vite + Tailwind CSS.
