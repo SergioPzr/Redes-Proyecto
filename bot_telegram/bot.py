@@ -1,14 +1,17 @@
-"""Bot de Telegram (python-telegram-bot v20+ async) para el asistente del taller."""
+"""Bot de Telegram (python-telegram-bot v20+ async) reutilizable para polling y webhook."""
 
 import asyncio
+import html
 import logging
 import os
-import time
 from pathlib import Path
+import re
+import time
 
 from dotenv import load_dotenv
 from telegram import Update
-from telegram.constants import ChatAction
+from telegram.constants import ChatAction, ParseMode
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -18,18 +21,15 @@ from telegram.ext import (
 )
 
 from core.chatbot import responder
+from core.config import HISTORY_TURNS
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
 logger = logging.getLogger(__name__)
 
-MAX_TELEGRAM_LEN = 4096
-MAX_HISTORY_MESSAGES = 8  # últimos 4 turnos (user + assistant)
+MAX_TELEGRAM_LEN = 3800
+MAX_HISTORY_MESSAGES = HISTORY_TURNS * 2
 ANTI_SPAM_SECONDS = 2.0
 
 _historiales: dict[int, list[dict]] = {}
@@ -57,51 +57,66 @@ def split_message(text: str, max_len: int = MAX_TELEGRAM_LEN) -> list[str]:
     return parts
 
 
-async def _send_plain_text(update: Update, text: str) -> None:
-    """Envía texto plano (sin parse_mode) dividiéndolo si supera 4096 caracteres."""
-    if not update.effective_chat:
+def format_telegram_html(text: str) -> str:
+    """Convierte Markdown simple (**negrita**, viñetas) a HTML seguro para Telegram."""
+    escaped = html.escape(text, quote=False)
+    escaped = re.sub(r"^\*\s+", "• ", escaped, flags=re.MULTILINE)
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped)
+    return escaped
+
+
+async def _send_response(update: Update, text: str) -> None:
+    """Envía respuestas formateadas en HTML seguro con fallback automático a texto plano."""
+    message = update.effective_message
+    if not update.effective_chat or not message:
         return
+
     for chunk in split_message(text):
-        await update.message.reply_text(chunk)
+        safe_html = format_telegram_html(chunk)
+        try:
+            await message.reply_text(safe_html, parse_mode=ParseMode.HTML)
+        except BadRequest as exc:
+            logger.warning("Fallback a texto plano en Telegram tras error HTML: %s", exc)
+            await message.reply_text(chunk)
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Maneja el comando /start."""
     mensaje = (
-        "¡Hola! Soy el asistente virtual del taller mecánico.\n\n"
-        "Puedo responder consultas basadas en nuestras guías sobre:\n"
-        "- Mantenimiento preventivo (aceite, filtros, bujías, fajas)\n"
-        "- Frenos, neumáticos y batería\n"
-        "- Luces del tablero, diagnóstico y revisión técnica (CITV)\n"
-        "- Precios referenciales, garantías y seguridad en el taller\n\n"
-        "Ejemplo de pregunta: \"¿Cada cuántos kilómetros debo cambiar el aceite?\"\n"
-        "Usa /ayuda para ver los comandos disponibles."
+        "¡Hola! Soy el **Agente Técnico de Andes Motor**.\n\n"
+        "Puedo ayudarte con:\n"
+        "* Consultas técnicas de mantenimiento, frenos, neumáticos, batería, tablero y CITV\n"
+        "* Precios referenciales, garantías y normas del taller\n"
+        "* Consultar el estado de cualquier vehículo registrado por su placa\n"
+        "* Agendar, reprogramar o cancelar citas (con confirmación a tu correo)\n"
+        "* Consultar precios referenciales de combustible en Lima\n\n"
+        "Ejemplo: \"¿En qué estado se encuentra la placa B7X-914?\" o \"¿Cada cuánto cambio el aceite?\"\n"
+        "Usa /ayuda para ver todos los comandos."
     )
-    await _send_plain_text(update, mensaje)
+    await _send_response(update, mensaje)
 
 
 async def cmd_ayuda(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Maneja el comando /ayuda."""
     mensaje = (
-        "Temas sobre los que puedo ayudarte:\n"
-        "- Mantenimiento preventivo y kilometraje\n"
-        "- Sistema de frenos, neumáticos y batería\n"
-        "- Testigos del tablero, escaneo y CITV\n"
-        "- Preguntas frecuentes, precios y garantías\n"
-        "- Normas de seguridad del taller\n\n"
-        "Comandos disponibles:\n"
-        "/start - Mensaje de bienvenida y ejemplo\n"
-        "/ayuda - Ver esta lista de temas y comandos\n"
+        "**Temas y funciones disponibles en Andes Motor:**\n"
+        "* Mantenimiento preventivo, frenos, llantas, batería y testigos del tablero\n"
+        "* Consulta de historial y estado por placa (ej. B7X-914)\n"
+        "* Agendamiento, reprogramación y cancelación de citas por correo\n"
+        "* Precios de combustible en Lima y tarifario de servicios\n\n"
+        "**Comandos disponibles:**\n"
+        "/start - Mensaje de bienvenida y ejemplos\n"
+        "/ayuda - Ver esta lista de funciones y comandos\n"
         "/reiniciar - Borrar el historial de nuestra conversación"
     )
-    await _send_plain_text(update, mensaje)
+    await _send_response(update, mensaje)
 
 
 async def cmd_reiniciar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Maneja el comando /reiniciar borrando el historial del chat actual."""
     if update.effective_chat:
         _historiales.pop(update.effective_chat.id, None)
-    await _send_plain_text(
+    await _send_response(
         update,
         "Historial reiniciado. Puedes hacerme una nueva consulta cuando quieras.",
     )
@@ -121,19 +136,20 @@ async def _keep_typing(bot, chat_id: int, stop_event: asyncio.Event) -> None:
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Procesa mensajes de texto enviando la consulta al núcleo RAG."""
-    if not update.message or not update.effective_chat:
+    """Procesa mensajes de texto enviando la consulta al núcleo RAG + Tools."""
+    message = update.effective_message
+    if not message or not update.effective_chat:
         return
 
     chat_id = update.effective_chat.id
-    texto = (update.message.text or "").strip()
+    texto = (message.text or "").strip()
     if not texto:
         return
 
     now = time.monotonic()
     last_ts = _ultimo_mensaje_ts.get(chat_id, 0.0)
     if now - last_ts < ANTI_SPAM_SECONDS:
-        await _send_plain_text(
+        await _send_response(
             update,
             "Por favor espera un par de segundos antes de enviar otro mensaje.",
         )
@@ -153,10 +169,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         ]
         _historiales[chat_id] = nuevo_historial[-MAX_HISTORY_MESSAGES:]
 
-        await _send_plain_text(update, respuesta)
+        await _send_response(update, respuesta)
     except Exception as exc:
         logger.exception("Error procesando mensaje en chat %s: %s", chat_id, exc)
-        await _send_plain_text(
+        await _send_response(
             update,
             "Ocurrió un error inesperado al atender tu consulta. Por favor intenta de nuevo.",
         )
@@ -167,9 +183,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 async def handle_non_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Responde con un aviso breve ante mensajes que no son texto."""
-    if not update.message:
+    if not update.effective_message:
         return
-    await _send_plain_text(
+    await _send_response(
         update,
         "Por ahora solo entiendo texto. Por favor, escríbeme tu consulta sobre el taller.",
     )
@@ -180,22 +196,35 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     logger.exception("Excepción no controlada en Telegram: %s", context.error)
 
 
-def main() -> None:
-    """Inicializa y ejecuta el bot de Telegram en modo polling."""
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    if not token:
+def create_application(token: str | None = None, for_webhook: bool = False) -> Application:
+    """Construye la instancia de Application con todos los handlers del bot."""
+    resolved_token = (token or os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
+    if not resolved_token:
         raise RuntimeError(
             "TELEGRAM_BOT_TOKEN no está configurado. Agrégalo en tu archivo .env."
         )
 
-    app = Application.builder().token(token).build()
+    builder = Application.builder().token(resolved_token)
+    if for_webhook:
+        builder = builder.updater(None)
+
+    app = builder.build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("ayuda", cmd_ayuda))
     app.add_handler(CommandHandler("reiniciar", cmd_reiniciar))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(MessageHandler(~filters.TEXT & ~filters.COMMAND, handle_non_text))
     app.add_error_handler(error_handler)
+    return app
 
+
+def main() -> None:
+    """Inicializa y ejecuta el bot de Telegram en modo polling independiente."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    app = create_application(for_webhook=False)
     logger.info("Bot de Telegram iniciado en modo polling...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 

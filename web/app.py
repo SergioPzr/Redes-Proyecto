@@ -1,9 +1,9 @@
-"""Backend FastAPI para la aplicación web Andes Motor (RAG + SQLite + React/Vite)."""
+"""Backend FastAPI para la aplicación web Andes Motor y Webhook de Telegram."""
 
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 import logging
-from pathlib import Path
+import os
 import time
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -12,10 +12,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from telegram import Update
 
+from bot_telegram.bot import create_application
 from core.chatbot import responder
 from core.config import BASE_DIR, HISTORY_TURNS
-from core.database import buscar_por_placa, eliminar_mantenimiento, init_db, listar_todos, obtener_por_id
+from core.database import (
+    buscar_por_placa,
+    eliminar_mantenimiento,
+    init_db,
+    listar_todos,
+    obtener_por_id,
+)
 from core.tools import (
     obtener_precios_combustible_data,
     registrar_mantenimiento,
@@ -73,10 +81,46 @@ def _check_rate_limit(client_ip: str) -> None:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    """Inicializa la base de datos SQLite al arrancar el servidor."""
+async def lifespan(fastapi_app: FastAPI):
+    """Inicializa SQLite y el bot de Telegram en modo webhook al arrancar FastAPI."""
     init_db()
-    yield
+
+    telegram_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    ptb_app = None
+
+    if telegram_token:
+        try:
+            candidate_app = create_application(token=telegram_token, for_webhook=True)
+            await candidate_app.initialize()
+            await candidate_app.start()
+            ptb_app = candidate_app
+            fastapi_app.state.telegram_app = ptb_app
+
+            if render_url:
+                webhook_url = f"{render_url}/telegram/webhook"
+                await ptb_app.bot.set_webhook(
+                    url=webhook_url,
+                    allowed_updates=Update.ALL_TYPES,
+                )
+                logger.info("Webhook de Telegram registrado en %s", webhook_url)
+            else:
+                logger.info(
+                    "RENDER_EXTERNAL_URL no definida (modo local): /telegram/webhook listo sin registro automático."
+                )
+        except Exception as exc:
+            fastapi_app.state.telegram_app = None
+            logger.warning("No se pudo inicializar el bot de Telegram en FastAPI: %s", exc)
+    else:
+        fastapi_app.state.telegram_app = None
+        logger.info("TELEGRAM_BOT_TOKEN no definido: bot de Telegram desactivado en FastAPI.")
+
+    try:
+        yield
+    finally:
+        if ptb_app is not None:
+            await ptb_app.stop()
+            await ptb_app.shutdown()
 
 
 app = FastAPI(
@@ -101,6 +145,27 @@ app.add_middleware(
 async def health() -> dict[str, str]:
     """Endpoint de verificación de estado del servicio."""
     return {"status": "ok"}
+
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(request: Request) -> dict[str, bool]:
+    """Recibe las actualizaciones JSON de Telegram y las procesa mediante PTB Application."""
+    ptb_app = getattr(request.app.state, "telegram_app", None)
+    if ptb_app is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Bot de Telegram no configurado (falta TELEGRAM_BOT_TOKEN).",
+        )
+
+    try:
+        payload = await request.json()
+        update = Update.de_json(payload, ptb_app.bot)
+        await ptb_app.process_update(update)
+    except Exception as exc:
+        logger.exception("Error procesando webhook de Telegram: %s", exc)
+        raise HTTPException(status_code=400, detail="Actualización de Telegram inválida.") from exc
+
+    return {"ok": True}
 
 
 @app.post("/chat")
