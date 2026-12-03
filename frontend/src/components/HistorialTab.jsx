@@ -51,7 +51,7 @@ export default function HistorialTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           placa: form.placa.trim().toUpperCase(),
-          vehiculo: form.vehiculo.trim() || "No especificado",
+          vehiculo: form.vehiculo.trim(),
           cliente: form.cliente.trim(),
           email: form.email.trim(),
           servicio: form.servicio.trim(),
@@ -215,9 +215,10 @@ export default function HistorialTab({
 
           <div>
             <label className="block text-xs font-medium text-stone-600 mb-1">
-              Vehículo (Marca / Modelo)
+              Vehículo (Marca / Modelo) *
             </label>
             <input
+              required
               type="text"
               value={form.vehiculo}
               onChange={handleChange("vehiculo")}

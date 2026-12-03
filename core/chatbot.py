@@ -121,6 +121,8 @@ def _is_booking_context(pregunta: str, historial: list[dict] | None) -> bool:
                 "nuevo estado",
                 "nueva fecha",
                 "kilometraje",
+                "marca y modelo",
+                "modelo del vehículo",
                 "correo electrónico",
                 "fecha de la cita",
                 "faltan datos",
@@ -280,7 +282,7 @@ def responder(pregunta: str, historial: list[dict] | None = None) -> str:
             contexto = (
                 "No se encontraron fragmentos relevantes en los manuales técnicos "
                 "para esta consulta. Si aplica agendar cita o enviar correo, usa las "
-                "herramientas respetando los 6 datos obligatorios (incluido kilometraje); "
+                "herramientas respetando los 7 datos obligatorios (incluido modelo del vehículo y kilometraje); "
                 "si no, aplica las reglas de rechazo o fallback."
             )
 

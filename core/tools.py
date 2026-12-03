@@ -297,7 +297,7 @@ def registrar_mantenimiento(
     servicio: str,
     fecha_cita: str,
     kilometraje: int = -1,
-    vehiculo: str = "No especificado",
+    vehiculo: str = "",
 ) -> str:
     """
     Registra una nueva cita o mantenimiento vehicular en la base de datos SQLite y envía
@@ -310,11 +310,21 @@ def registrar_mantenimiento(
         servicio: Descripción del servicio solicitado (ej. 'Cambio de aceite'). Obligatorio.
         fecha_cita: Fecha y hora deseada para la cita (ej. '2026-12-05 10:00'). Obligatorio.
         kilometraje: Kilometraje actual del vehículo indicado por el cliente (entero >= 0). Obligatorio: no inventar ni usar 0 si el cliente no lo dijo.
-        vehiculo: Marca y modelo del vehículo (opcional, por defecto 'No especificado').
+        vehiculo: Marca y modelo del vehículo (ej. 'Toyota Corolla 1.8'). Obligatorio: no usar 'No especificado' si el cliente no lo dijo.
     """
     faltantes = []
     if not (placa or "").strip():
         faltantes.append("placa")
+    vehiculo_clean = (vehiculo or "").strip()
+    if not vehiculo_clean or vehiculo_clean.lower() in {
+        "no especificado",
+        "no especificada",
+        "desconocido",
+        "n/a",
+        "ninguno",
+        "-",
+    }:
+        faltantes.append("marca y modelo del vehículo (ej. Toyota Corolla 1.8)")
     if not (cliente or "").strip():
         faltantes.append("nombre del cliente")
     if not (email or "").strip() or "@" not in email:
@@ -344,7 +354,7 @@ def registrar_mantenimiento(
         servicio=servicio,
         fecha_cita=fecha_cita,
         kilometraje=km_num,
-        vehiculo=vehiculo,
+        vehiculo=vehiculo_clean,
         estado="Agendado",
     )
 

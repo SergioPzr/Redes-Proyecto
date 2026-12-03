@@ -57,7 +57,7 @@ class CitaRequest(BaseModel):
     servicio: str = Field(..., min_length=3, max_length=200)
     fecha_cita: str = Field(..., min_length=4, max_length=60)
     kilometraje: int = Field(default=0, ge=0)
-    vehiculo: str = Field(default="No especificado", max_length=120)
+    vehiculo: str = Field(..., min_length=2, max_length=120)
 
 
 class ActualizarCitaRequest(BaseModel):
