@@ -2,10 +2,21 @@
 
 from email.message import EmailMessage
 import html
+import json
 import logging
 import smtplib
+import socket
+import urllib.request
 
-from core.config import SMTP_HOST, SMTP_PASSWORD, SMTP_PORT, SMTP_USER
+from core.config import (
+    BREVO_API_KEY,
+    EMAIL_WEBHOOK_URL,
+    RESEND_API_KEY,
+    SMTP_HOST,
+    SMTP_PASSWORD,
+    SMTP_PORT,
+    SMTP_USER,
+)
 from core.database import (
     actualizar_mantenimiento,
     buscar_por_placa,
@@ -73,11 +84,56 @@ def obtener_precios_combustible_data() -> dict:
         }
 
 
+class _IPv4SMTP(smtplib.SMTP):
+    """SMTP forzado a IPv4 manteniendo el hostname para verificación TLS."""
+
+    def _get_socket(self, host, port, timeout):
+        addr = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+        return socket.create_connection(addr, timeout, self.source_address)
+
+
+class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
+    """SMTP_SSL forzado a IPv4 manteniendo el hostname para verificación TLS."""
+
+    def _get_socket(self, host, port, timeout):
+        addr = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+        sock = socket.create_connection(addr, timeout, self.source_address)
+        return self.context.wrap_socket(sock, server_hostname=self._host)
+
+
+def _build_html_email(detalle: str) -> str:
+    """Genera el cuerpo HTML estilizado para las confirmaciones de Andes Motor."""
+    escaped_body = html.escape(detalle).replace("\n", "<br>")
+    return (
+        "<html><body style='font-family:Arial,sans-serif;background:#FAFAF9;padding:24px;color:#1C1917;'>"
+        "<div style='max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #E7E5E4;border-radius:12px;overflow:hidden;'>"
+        "<div style='background:#EA580C;color:#FFFFFF;padding:16px 24px;font-weight:bold;font-size:18px;'>Andes Motor — Confirmación de Taller</div>"
+        f"<div style='padding:24px;font-size:14px;line-height:1.6;'>{escaped_body}</div>"
+        "<div style='padding:12px 24px;background:#F5F5F4;font-size:12px;color:#78716C;'>Av. Industrial 1450, Ate, Lima · Andes Motor</div>"
+        "</div></body></html>"
+    )
+
+
+def _post_json(url: str, payload: dict, headers: dict | None = None, timeout: int = 12) -> str:
+    """Envía un POST JSON por HTTPS (puerto 443) usando urllib."""
+    req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=req_headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
+
+
 def enviar_correo_confirmacion(destinatario: str, asunto: str, detalle: str) -> str:
     """
-    Envía un correo electrónico de confirmación al cliente usando SMTP configurado en .env.
-    Si las credenciales SMTP no están definidas, registra el envío simulado en consola
-    y devuelve confirmación sin lanzar error.
+    Envía un correo electrónico de confirmación al cliente.
+    Soporta transporte HTTPS por puerto 443 (EMAIL_WEBHOOK_URL, BREVO_API_KEY, RESEND_API_KEY)
+    compatible con Render Free, y SMTP clásico IPv4 (587 / 465) para ejecución local.
 
     Args:
         destinatario: Correo electrónico del cliente.
@@ -87,6 +143,63 @@ def enviar_correo_confirmacion(destinatario: str, asunto: str, detalle: str) -> 
     dest = (destinatario or "").strip()
     if not dest or "@" not in dest:
         return "No se pudo enviar el correo: dirección de correo inválida."
+
+    html_body = _build_html_email(detalle)
+
+    # 1. Transporte HTTPS vía Google Apps Script Web App (ideal para Render Free)
+    if EMAIL_WEBHOOK_URL:
+        try:
+            _post_json(
+                EMAIL_WEBHOOK_URL,
+                {"to": dest, "subject": asunto, "text": detalle, "html": html_body},
+            )
+            logger.info("Correo enviado vía EMAIL_WEBHOOK_URL a %s", dest)
+            return f"Correo de confirmación enviado exitosamente a {dest}."
+        except Exception as exc:
+            logger.warning("Error enviando vía EMAIL_WEBHOOK_URL a %s: %s", dest, exc)
+            if not (SMTP_HOST and SMTP_USER and SMTP_PASSWORD):
+                return (
+                    f"La cita quedó registrada, pero falló el envío por webhook de correo a {dest} ({exc})."
+                )
+
+    # 2. Transporte HTTPS vía Brevo API (puerto 443)
+    if BREVO_API_KEY and SMTP_USER:
+        try:
+            _post_json(
+                "https://api.brevo.com/v3/smtp/email",
+                {
+                    "sender": {"name": "Andes Motor", "email": SMTP_USER},
+                    "to": [{"email": dest}],
+                    "subject": asunto,
+                    "htmlContent": html_body,
+                    "textContent": detalle,
+                },
+                headers={"api-key": BREVO_API_KEY},
+            )
+            logger.info("Correo enviado vía Brevo API a %s", dest)
+            return f"Correo de confirmación enviado exitosamente a {dest}."
+        except Exception as exc:
+            logger.warning("Error enviando vía Brevo API a %s: %s", dest, exc)
+
+    # 3. Transporte HTTPS vía Resend API (puerto 443)
+    if RESEND_API_KEY:
+        try:
+            sender = f"Andes Motor <{SMTP_USER}>" if SMTP_USER else "Andes Motor <onboarding@resend.dev>"
+            _post_json(
+                "https://api.resend.com/emails",
+                {
+                    "from": sender,
+                    "to": [dest],
+                    "subject": asunto,
+                    "html": html_body,
+                    "text": detalle,
+                },
+                headers={"Authorization": f"Bearer {RESEND_API_KEY}"},
+            )
+            logger.info("Correo enviado vía Resend API a %s", dest)
+            return f"Correo de confirmación enviado exitosamente a {dest}."
+        except Exception as exc:
+            logger.warning("Error enviando vía Resend API a %s: %s", dest, exc)
 
     if not (SMTP_HOST and SMTP_USER and SMTP_PASSWORD):
         logger.info(
@@ -98,44 +211,40 @@ def enviar_correo_confirmacion(destinatario: str, asunto: str, detalle: str) -> 
         print(f"[CORREO SIMULADO] Para: {dest} | Asunto: {asunto}\n{detalle}")
         return (
             f"Confirmación registrada en modo simulado para {dest} "
-            "(configura SMTP_HOST, SMTP_USER y SMTP_PASSWORD en .env para envío real)."
+            "(configura EMAIL_WEBHOOK_URL o credenciales SMTP en .env)."
         )
 
+    # 4. SMTP clásico forzado a IPv4 (con respaldo automático 587 <-> 465)
     msg = EmailMessage()
     msg["Subject"] = asunto
     msg["From"] = f"Andes Motor <{SMTP_USER}>"
     msg["To"] = dest
     msg.set_content(detalle, subtype="plain", charset="utf-8")
-
-    escaped_body = html.escape(detalle).replace("\n", "<br>")
-    html_body = (
-        "<html><body style='font-family:Arial,sans-serif;background:#FAFAF9;padding:24px;color:#1C1917;'>"
-        "<div style='max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #E7E5E4;border-radius:12px;overflow:hidden;'>"
-        "<div style='background:#EA580C;color:#FFFFFF;padding:16px 24px;font-weight:bold;font-size:18px;'>Andes Motor — Confirmación de Taller</div>"
-        f"<div style='padding:24px;font-size:14px;line-height:1.6;'>{escaped_body}</div>"
-        "<div style='padding:12px 24px;background:#F5F5F4;font-size:12px;color:#78716C;'>Av. Industrial 1450, Ate, Lima · Andes Motor</div>"
-        "</div></body></html>"
-    )
     msg.add_alternative(html_body, subtype="html", charset="utf-8")
 
-    try:
-        if SMTP_PORT == 465:
-            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=10) as server:
-                server.login(SMTP_USER, SMTP_PASSWORD)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
-                server.starttls()
-                server.login(SMTP_USER, SMTP_PASSWORD)
-                server.send_message(msg)
-        logger.info("Correo de confirmación enviado a %s", dest)
-        return f"Correo de confirmación enviado exitosamente a {dest}."
-    except Exception as exc:
-        logger.warning("Error SMTP enviando a %s: %s", dest, exc)
-        return (
-            f"La cita quedó registrada, pero no se pudo enviar el correo real a {dest} "
-            f"por un error de conexión SMTP ({exc})."
-        )
+    ports_to_try = [SMTP_PORT, 465] if SMTP_PORT != 465 else [465, 587]
+    last_exc: Exception | None = None
+    for port in ports_to_try:
+        try:
+            if port == 465:
+                with _IPv4SMTP_SSL(SMTP_HOST, port, timeout=10) as server:
+                    server.login(SMTP_USER, SMTP_PASSWORD)
+                    server.send_message(msg)
+            else:
+                with _IPv4SMTP(SMTP_HOST, port, timeout=10) as server:
+                    server.starttls()
+                    server.login(SMTP_USER, SMTP_PASSWORD)
+                    server.send_message(msg)
+            logger.info("Correo de confirmación enviado por SMTP:%s a %s", port, dest)
+            return f"Correo de confirmación enviado exitosamente a {dest}."
+        except Exception as exc:
+            last_exc = exc
+            logger.warning("Error SMTP:%s enviando a %s: %s", port, dest, exc)
+
+    return (
+        f"La cita quedó registrada, pero el servidor bloqueó la conexión SMTP hacia {dest} "
+        f"({last_exc}). Configura EMAIL_WEBHOOK_URL en Render para enviar correos por HTTPS."
+    )
 
 
 def consultar_mantenimiento(placa: str) -> str:
